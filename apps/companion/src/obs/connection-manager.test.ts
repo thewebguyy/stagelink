@@ -121,4 +121,44 @@ describe('ObsConnectionManager (Mocked OBS)', () => {
     expect(manager.getStatus().connectionState).toBe('reconnecting');
     await manager.disconnect();
   });
+
+  it('automatically reconnects and refreshes OBS state after ConnectionClosed', async () => {
+    await manager.connect();
+    expect(manager.getStatus().currentScene).toBe('Welcome');
+
+    // Simulate scene changing while disconnected
+    mockClient.callImpl = async (requestType) => {
+      switch (requestType) {
+        case 'GetVersion':
+          return { obsVersion: '31.0.0', obsWebSocketVersion: '5.5.4' };
+        case 'GetSceneList':
+          return {
+            currentProgramSceneName: 'Sermon',
+            scenes: [
+              { sceneName: 'Welcome', sceneIndex: 0 },
+              { sceneName: 'Worship', sceneIndex: 1 },
+              { sceneName: 'Sermon', sceneIndex: 2 },
+            ],
+          };
+        case 'GetStreamStatus':
+          return { outputActive: false };
+        case 'GetRecordStatus':
+          return { outputActive: false, outputPaused: false };
+        default:
+          return {};
+      }
+    };
+
+    mockClient.emit('ConnectionClosed');
+    expect(manager.getStatus().connectionState).toBe('reconnecting');
+
+    // Wait for baseReconnectDelayMs (50ms) + connect
+    await new Promise((r) => setTimeout(r, 150));
+
+    const status = manager.getStatus();
+    expect(status.connectionState).toBe('connected');
+    expect(status.currentScene).toBe('Sermon');
+    expect(status.reconnectAttempt).toBe(0);
+    await manager.disconnect();
+  });
 });
