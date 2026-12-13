@@ -5,6 +5,7 @@
   "description": "Lightweight local browser-based remote control system for OBS Studio",
   "scripts": {
     "dev": "pnpm --parallel --filter @stagelink/companion --filter @stagelink/dashboard dev",
+    "start": "pnpm --filter @stagelink/companion start",
     "dev:companion": "pnpm --filter @stagelink/companion dev",
     "dev:dashboard": "pnpm --filter @stagelink/dashboard dev",
     "build": "pnpm -r build",

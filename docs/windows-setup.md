@@ -1,4 +1,4 @@
-# StageLink Windows 11 Setup Guide
+# StageLink Windows 11 Setup & LAN Pairing Guide
 
 ## Prerequisites
 
@@ -20,15 +20,37 @@
 
 1. Copy `apps/companion/.env.example` to `apps/companion/.env`.
 2. Set `OBS_WS_PASSWORD` to match your OBS WebSocket password.
-3. Keep `COMPANION_HOST=127.0.0.1` for Phase 0 loopback operation.
+3. For **loopback-only** mode, keep `ENABLE_LAN=false` and `COMPANION_HOST=127.0.0.1`.
+4. For **same-Wi-Fi LAN** mode, set:
+   ```env
+   ENABLE_LAN=true
+   COMPANION_HOST=<YOUR_WINDOWS_LAN_IP>
+   COMPANION_PORT=4545
+   ```
 
-## 3. Install & Run
+## 3. Windows Defender Firewall (LAN Mode Only)
+
+Allow inbound TCP port `4545` on **Private** networks only (never Public, and never expose port `4455`):
+
+```powershell
+New-NetFirewallRule -DisplayName "StageLink Companion (Private LAN)" -Direction Inbound -Protocol TCP -LocalPort 4545 -Profile Private -Action Allow
+```
+
+## 4. Production Startup (Single Process)
+
+Build once and start the companion (which serves the dashboard static bundle directly):
 
 ```powershell
 cd stagelink
 pnpm.cmd install
-pnpm.cmd dev
+pnpm.cmd build
+pnpm.cmd start
 ```
 
-- Companion runs on `http://127.0.0.1:4545`
-- Dashboard runs on `http://127.0.0.1:5173`
+## 5. Pairing a Phone or Tablet
+
+1. On the Windows laptop, open `http://127.0.0.1:4545`.
+2. Click **Host Pairing & Devices** → **Generate Pairing QR (2 min)**.
+3. Scan the QR code with your phone/tablet on the same Wi-Fi.
+4. The device pairs automatically and can switch OBS scenes.
+5. Use **Revoke** or **Revoke All** in the host panel to immediately disconnect any device.

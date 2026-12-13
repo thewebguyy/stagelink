@@ -3,12 +3,30 @@ import {
   StageLinkWsEventSchema,
   type HealthResponseData,
   type ObsStatus,
+  type PairedDevice,
 } from '@stagelink/shared';
-import { ApiRequestError, fetchHealth, fetchObsStatus, switchObsScene } from '../lib/api';
+import {
+  ApiRequestError,
+  exchangePairingToken,
+  fetchAuthStatus,
+  fetchHealth,
+  fetchObsStatus,
+  switchObsScene,
+} from '../lib/api';
 
 export type CompanionConnectionState = 'connecting' | 'connected' | 'disconnected' | 'error';
+export type AuthState =
+  | 'checking'
+  | 'unpaired'
+  | 'pairing'
+  | 'authenticated'
+  | 'expired'
+  | 'revoked';
 
 export interface StageLinkState {
+  authState: AuthState;
+  pairingError: string | null;
+  device: PairedDevice | null;
   companionState: CompanionConnectionState;
   health: HealthResponseData | null;
   obsStatus: ObsStatus | null;
@@ -20,7 +38,21 @@ export interface StageLinkState {
   refresh: () => Promise<void>;
 }
 
+function extractHashPairingToken(): string | null {
+  const hash = window.location.hash;
+  if (!hash || !hash.includes('pair=')) return null;
+  const params = new URLSearchParams(hash.slice(1));
+  const token = params.get('pair');
+  // Immediately remove token from browser history
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return token;
+}
+
 export function useStageLink(): StageLinkState {
+  const [authState, setAuthState] = useState<AuthState>('checking');
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [device, setDevice] = useState<PairedDevice | null>(null);
+
   const [companionState, setCompanionState] = useState<CompanionConnectionState>('connecting');
   const [health, setHealth] = useState<HealthResponseData | null>(null);
   const [obsStatus, setObsStatus] = useState<ObsStatus | null>(null);
@@ -31,27 +63,105 @@ export function useStageLink(): StageLinkState {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const authStateRef = useRef<AuthState>('checking');
 
-  const hydrate = useCallback(async () => {
+  useEffect(() => {
+    authStateRef.current = authState;
+  }, [authState]);
+
+  const hydrateObs = useCallback(async () => {
     try {
       const [healthData, statusData] = await Promise.all([fetchHealth(), fetchObsStatus()]);
       if (!isMountedRef.current) return;
       setHealth(healthData);
       setObsStatus(statusData);
       setIsLoading(false);
-    } catch {
+    } catch (err) {
       if (!isMountedRef.current) return;
-      setCompanionState('disconnected');
+      if (err instanceof ApiRequestError && err.statusCode === 401) {
+        setAuthState(err.code === 'SESSION_REVOKED' ? 'revoked' : 'expired');
+        setObsStatus(null);
+      } else {
+        setCompanionState('disconnected');
+      }
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
-    void hydrate();
+
+    const init = async () => {
+      try {
+        const healthData = await fetchHealth();
+        if (!isMountedRef.current) return;
+        setHealth(healthData);
+      } catch {
+        if (!isMountedRef.current) return;
+        setCompanionState('disconnected');
+        setIsLoading(false);
+        return;
+      }
+
+      const pairToken = extractHashPairingToken();
+      if (pairToken) {
+        setAuthState('pairing');
+        try {
+          const res = await exchangePairingToken(pairToken);
+          if (!isMountedRef.current) return;
+          setDevice(res.device);
+          setAuthState('authenticated');
+          return;
+        } catch (err) {
+          if (!isMountedRef.current) return;
+          setPairingError(
+            err instanceof ApiRequestError ? err.message : 'Pairing failed. Request a new QR code.'
+          );
+          setAuthState('unpaired');
+          setIsLoading(false);
+          return;
+        }
+      }
+
+      try {
+        const status = await fetchAuthStatus();
+        if (!isMountedRef.current) return;
+        if (status.authenticated && status.device) {
+          setDevice(status.device);
+          setAuthState('authenticated');
+        } else {
+          setAuthState(
+            status.reason === 'revoked'
+              ? 'revoked'
+              : status.reason === 'expired'
+                ? 'expired'
+                : 'unpaired'
+          );
+          setIsLoading(false);
+        }
+      } catch {
+        if (!isMountedRef.current) return;
+        setCompanionState('disconnected');
+        setIsLoading(false);
+      }
+    };
+
+    void init();
+
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (authState !== 'authenticated') {
+      return;
+    }
+
+    void hydrateObs();
 
     const connectWs = () => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || authStateRef.current !== 'authenticated') return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws`;
       const ws = new WebSocket(wsUrl);
@@ -60,7 +170,7 @@ export function useStageLink(): StageLinkState {
       ws.onopen = () => {
         if (!isMountedRef.current) return;
         setCompanionState('connected');
-        void hydrate();
+        void hydrateObs();
       };
 
       ws.onmessage = (msg) => {
@@ -129,8 +239,13 @@ export function useStageLink(): StageLinkState {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (!isMountedRef.current) return;
+        if (ev.code === 4001) {
+          setAuthState('revoked');
+          setObsStatus(null);
+          return;
+        }
         setCompanionState('disconnected');
         reconnectTimerRef.current = window.setTimeout(connectWs, 2000);
       };
@@ -144,19 +259,16 @@ export function useStageLink(): StageLinkState {
     connectWs();
 
     return () => {
-      isMountedRef.current = false;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
       }
       wsRef.current?.close();
     };
-  }, [hydrate]);
+  }, [authState, hydrateObs]);
 
   const switchScene = useCallback(
     async (sceneName: string) => {
-      if (pendingScene !== null) {
-        return;
-      }
+      if (pendingScene !== null) return;
       setCommandError(null);
       setPendingScene(sceneName);
 
@@ -174,6 +286,10 @@ export function useStageLink(): StageLinkState {
         );
       } catch (err) {
         if (!isMountedRef.current) return;
+        if (err instanceof ApiRequestError && err.statusCode === 401) {
+          setAuthState(err.code === 'SESSION_REVOKED' ? 'revoked' : 'expired');
+          return;
+        }
         const message =
           err instanceof ApiRequestError
             ? err.message
@@ -193,6 +309,9 @@ export function useStageLink(): StageLinkState {
   }, []);
 
   return {
+    authState,
+    pairingError,
+    device,
     companionState,
     health,
     obsStatus,
@@ -201,6 +320,6 @@ export function useStageLink(): StageLinkState {
     commandError,
     clearCommandError,
     switchScene,
-    refresh: hydrate,
+    refresh: hydrateObs,
   };
 }

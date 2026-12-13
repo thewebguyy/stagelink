@@ -1,14 +1,21 @@
-# StageLink Phase 0 Security Review
+# StageLink Phase 1 Security Review
 
 ## Implemented Controls
 
-1. **Credential Isolation**: `OBS_WS_PASSWORD` is loaded only in `apps/companion/src/config/env.ts` and never transmitted to the dashboard or returned in API responses.
-2. **Log Sanitization**: `apps/companion/src/logging/logger.ts` redacts sensitive keys (`password`, `obs_ws_password`, `secret`, `token`, `authorization`, `cookie`).
-3. **Loopback Binding**: `COMPANION_HOST` is validated against `127.0.0.1`, `::1`, and `localhost`.
-4. **Origin Validation**: HTTP CORS and WebSocket `upgrade` requests validate `Origin` against `ALLOWED_ORIGINS`.
-5. **Command Allowlist & Validation**: Only `SetCurrentProgramScene` is exposed via `POST /api/obs/scenes/current`, validated with `SwitchSceneRequestSchema` (Zod) and verified against known scenes.
-6. **No Optimistic State Mutation**: The dashboard waits for confirmed OBS state before updating the active scene.
+1. **Host-Initiated QR Pairing**:
+   - Cryptographically random 256-bit pairing token, stored as SHA-256 hash, 2-minute TTL, single-use, rate-limited (5 attempts/min per IP).
+   - Passed via URL fragment (`#pair=<token>`) and immediately stripped from browser history.
+2. **Opaque Device Sessions**:
+   - Stored as SHA-256 hashes server-side; issued via `HttpOnly; SameSite=Strict; Path=/` cookies.
+   - Supports immediate individual revocation and revoke-all (closes active `/ws` connections with code `4001`).
+3. **Loopback-Only Administration**:
+   - `/api/admin/*` routes verify `request.socket.remoteAddress` is loopback (`127.0.0.1` / `::1`).
+4. **Origin & Host Validation**:
+   - Rejects invalid `Host` headers (DNS rebinding defense) and missing/disallowed `Origin` headers on state-changing requests (`POST`, `DELETE`) and `/ws` upgrades.
+5. **OBS Credential Isolation**:
+   - `OBS_WS_PASSWORD` is never returned in API responses or logs.
 
-## Phase 0 Limitations
+## Transport Security Limitations
 
-- Phase 0 is strictly localhost-only. Do not expose port `4545` or `4455` to the LAN without Phase 1 device pairing and session authentication.
+- Initial Phase 1 LAN operation uses **plain HTTP/WS** on the local Wi-Fi network (`http://<LAN-IP>:4545`) so phones and tablets can connect without self-signed certificate warnings.
+- Traffic on the local Wi-Fi segment is **not** encrypted with TLS. Use StageLink only on trusted, password-protected private church Wi-Fi networks.
